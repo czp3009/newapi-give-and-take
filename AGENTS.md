@@ -15,13 +15,11 @@ Kotlin Multiplatform application for rewarding contributed new-api channels; pac
 - `gradle/libs.versions.toml`: dependencies/plugins; `build.gradle.kts`: targets/build configuration.
 - `buildSrc/src/main/kotlin/`: the single project version constant in `BuildConfig` and the `PrintVersion` task used by
   CI.
-- `.github/workflows/`: manual release entry points and their shared native build/publish workflow.
+- `.github/workflows/` contains the shared build and test workflow and the manual release workflow.
 - `Dockerfile` and `docker/`: Linux x64 runtime image and its once/cron entry point.
 
 Keep generated outputs in `build/`; never edit or commit them. Preserve the default KMP hierarchy and standard
 target/task wiring. Keep platform dependencies outside common source sets.
-
-Do not modify hook scripts, including files under `.codex/hooks/`, even during formatting or documentation cleanup.
 
 ## Application Scope & Architecture
 
@@ -59,25 +57,31 @@ new-api instance; use mock tests for offline validation.
 
 If a build fails because of stale caches or generated outputs, try `gradle clean` through the wrapper before rebuilding.
 
-The Kotlin/Native npm publishing plugin packages release executables. Maintain the project version only in
-`BuildConfig.VERSION`; release workflows read it with `./gradlew --quiet printVersion`. `npmRegistry` selects a registry
-for local publishing tests. Keep local publication tests on a temporary loopback registry;
-use `--help` to validate the launcher without contacting new-api. Release workflows build on matching hosts, cache
-Gradle
-and Kotlin/Native separately, and publish all npm platform packages before the main package.
+## Releases
 
-Docker releases reuse the Linux release executable; `all-release` includes Docker Hub. Use a small glibc-based image and
-the distribution's foreground cron daemon. Keep runtime defaults in the entry point, do not configure a timezone in the
-image, and store generated cron/job files under `/root/newapi-give-and-take`. Preserve Docker environment variables for
-cron jobs and route program output to container logs. Keep the Kotlin application as a single pass.
-Docker requires all four configuration environment variables and uses fixed paths:
-`/root/newapi-give-and-take/config.json`
-and `/root/newapi-give-and-take/data/state.json`. The entry point does not forward command-line arguments or offer path
-overrides. Persist `/root/newapi-give-and-take/data`; keep other generated application files in
-`/root/newapi-give-and-take`.
-Persist directories rather than individual state files so atomic replacement works. Inspect packaged Docker images
-locally, manually or through agent
-assistance, without contacting new-api; do not add container verification to release workflows.
+Maintain the project version only in `BuildConfig.VERSION`. CI reads it with `./gradlew --quiet printVersion`.
+`build.yml` tests pushes to `master` and pull requests. The manual `release.yml` workflow reuses it for
+`github`, `npm`, `docker` or `all`. GitHub tags use the `v` prefix. Use a fresh release version or prerelease
+without build metadata. Prereleases use npm's `next` tag and leave Docker's `latest` tag unchanged.
+
+The Kotlin/Native npm publishing plugin packs release executables on matching hosts. Test the launcher with
+`--help` offline. Keep any local publication tests on a temporary loopback registry selected via `npmRegistry`.
+Publish the Linux-built launcher once, after all three platform versions are publicly available.
+Configure the GitHub `npm` environment for `master`. On npm, authorize direct `npm publish` for
+`czp3009/newapi-give-and-take`, workflow `release.yml` and environment `npm` on `@czp3009/newapi-give-and-take`
+and its `-linux_x64`, `-macos_arm64` and `-mingw_x64` packages. Use OIDC only.
+Retry a partial npm release with the original artifacts. A different tarball requires a new version.
+
+Docker releases reuse the Linux executable and require `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
+Use a small glibc-based image and the distribution's foreground cron daemon. Keep runtime defaults in the entry
+point, leave the timezone unset and store generated cron/job files under `/root/newapi-give-and-take`.
+Preserve Docker environment variables for cron jobs and route program output to container logs.
+Keep the Kotlin application as a single pass.
+
+Docker requires all four configuration environment variables. The entry point fixes the paths to
+`/root/newapi-give-and-take/config.json` and `/root/newapi-give-and-take/data/state.json` and ignores command-line
+arguments. Persist the entire `data` directory so atomic state file replacement works. Inspect packaged images
+locally without contacting new-api. Keep container verification out of release workflows.
 
 ## Coding Style & Naming Conventions
 

@@ -1,0 +1,123 @@
+name: Build and test
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+  workflow_call:
+    inputs:
+      destination:
+        required: true
+        type: string
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.destination == 'docker' && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-2025","macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    env:
+      PACK_NPM: ${{ !inputs.destination || inputs.destination == 'npm' || inputs.destination == 'all' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6.0.1
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v6.5.0
+        with:
+          cache-provider: basic
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: konan-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/setup-node@v7.0.0
+        if: env.PACK_NPM == 'true'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Read release version
+        if: runner.os == 'Linux' && inputs.destination != ''
+        id: release
+        shell: bash
+        run: |
+          version=$(./gradlew --quiet --console=plain printVersion)
+          number='(0|[1-9][0-9]*)'
+          identifier="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          if [[ ! $version =~ ^$number\.$number\.$number(-$identifier(\.$identifier)*)?$ ]]; then
+            echo "::error::Invalid release version: $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Test and build for the host
+        id: host
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   target=linuxX64   task=LinuxX64   platform=linux-x64   archive=linux_x64 ;;
+            Windows) target=mingwX64   task=MingwX64   platform=windows-x64 archive=mingw_x64 ;;
+            macOS)   target=macosArm64 task=MacosArm64 platform=macos-arm64 archive=macos_arm64 ;;
+            *) exit 1 ;;
+          esac
+          {
+            echo "target=$target"
+            echo "platform=$platform"
+            echo "archive=$archive.tgz"
+          } >> "$GITHUB_OUTPUT"
+          tasks=("${target}Test")
+          if [[ $RUNNER_OS == Linux ]]; then tasks+=(jvmTest); fi
+          if [[ $PACK_NPM == true ]]; then
+            tasks+=(packKotlinNativeNpmMainPackage "packKotlinNativeNpm${task}Package")
+          else
+            tasks+=("linkReleaseExecutable${task}")
+          fi
+          ./gradlew --console=plain "${tasks[@]}"
+
+      - name: Install the host packages offline and run the launcher
+        if: env.PACK_NPM == 'true'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.host.outputs.archive }}
+        run: |
+          consumer=$(mktemp -d)
+          packages="$PWD/build/kotlinNativeNpmPublishing/tarballs"
+          npm install --prefix "$consumer" --offline --ignore-scripts --no-audit --no-fund \
+            "$packages/main.tgz" "$packages/$ARCHIVE"
+          cd "$consumer"
+          node_modules/.bin/newapi-give-and-take --help
+
+      - uses: actions/upload-artifact@v7.0.1
+        if: inputs.destination == 'npm' || inputs.destination == 'all'
+        with:
+          name: npm-${{ steps.host.outputs.platform }}
+          path: build/kotlinNativeNpmPublishing/tarballs/${{ steps.host.outputs.archive }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.1
+        if: runner.os == 'Linux' && (inputs.destination == 'npm' || inputs.destination == 'all')
+        with:
+          name: npm-main
+          path: build/kotlinNativeNpmPublishing/tarballs/main.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.1
+        if: inputs.destination == 'github' || inputs.destination == 'all' || inputs.destination == 'docker'
+        with:
+          name: native-${{ steps.host.outputs.platform }}
+          path: |
+            build/bin/${{ steps.host.outputs.target }}/releaseExecutable/*.kexe
+            build/bin/${{ steps.host.outputs.target }}/releaseExecutable/*.exe
+          if-no-files-found: error
